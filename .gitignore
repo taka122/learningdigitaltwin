@@ -1,0 +1,13 @@
+# Node/Next.js artifacts
+web/node_modules
+web/.next
+web/.env.local
+web/.vercel
+
+# Python artifacts
+ml/.venv
+ml/__pycache__
+*.pyc
+
+# macOS
+.DS_Store
