@@ -1,95 +1,269 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+
+type ApiError = { ok: false; error: string };
+type TodaySummary = {
+  ok: true;
+  summary: {
+    status: "studying" | "idle";
+    totalMinutes: number;
+    sessionCount: number;
+    activeSession: { id: string; start_time: string } | null;
+    lastEndTime: string | null;
+  };
+};
+
+type TodayResponse = TodaySummary | ApiError;
+type EndSuccess = { ok: true; session: { end_time: string } };
+
+const formatTime = (iso?: string | null) => {
+  if (!iso) return "-";
+  const date = new Date(iso);
+  return date.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+};
+
+const formatElapsed = (ms: number) => {
+  if (ms < 0) ms = 0;
+  const totalSeconds = Math.floor(ms / 1000);
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+};
+
 export default function Home() {
+  const [summary, setSummary] = useState<TodaySummary["summary"] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [action, setAction] = useState<"start" | "end" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [focus, setFocus] = useState<number | "">("");
+  const [now, setNow] = useState(() => Date.now());
+  const [restStartMs, setRestStartMs] = useState<number | null>(null);
+
+  const statusLabel = summary?.status === "studying" ? "勉強中" : "休憩中";
+  const statusClasses =
+    summary?.status === "studying"
+      ? "bg-emerald-500/15 text-emerald-200 border-emerald-400/40"
+      : "bg-zinc-800 text-zinc-200 border-zinc-700";
+
+  const fetchSummary = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/study/today", { cache: "no-store" });
+      const json: TodayResponse = await res.json();
+      if (!json.ok) throw new Error(json.error);
+      setSummary(json.summary);
+      setError(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "情報取得に失敗しました";
+      setError(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchSummary();
+    const interval = setInterval(fetchSummary, 30_000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    // 1秒ごとに現在時刻を更新し、経過タイマーに動きをつける
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, []);
+
+  const totalHours = useMemo(() => {
+    if (!summary) return "0:00";
+    const hrs = Math.floor(summary.totalMinutes / 60);
+    const mins = summary.totalMinutes % 60;
+    return `${hrs}:${mins.toString().padStart(2, "0")}`;
+  }, [summary]);
+
+  const restAnchorMs = useMemo(() => {
+    if (restStartMs) return restStartMs;
+    if (summary?.activeSession) return null;
+    return summary?.lastEndTime ? Date.parse(summary.lastEndTime) : null;
+  }, [restStartMs, summary]);
+
+  const handleStart = async () => {
+    setAction("start");
+    setError(null);
+    try {
+      const res = await fetch("/api/study/start", { method: "POST" });
+      const json: ApiError | { ok: true } = await res.json();
+      if (!json.ok) throw new Error((json as ApiError).error);
+      await fetchSummary();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "開始に失敗しました";
+      setError(message);
+    } finally {
+      setAction(null);
+    }
+  };
+
+  const handleEnd = async () => {
+    setAction("end");
+    setError(null);
+    try {
+      const res = await fetch("/api/study/end", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ focus: focus === "" ? null : focus }),
+      });
+      const json: ApiError | EndSuccess = await res.json();
+      if (!json.ok) throw new Error((json as ApiError).error);
+      if ("session" in json && json.session?.end_time) {
+        setRestStartMs(Date.parse(json.session.end_time));
+      }
+      await fetchSummary();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "終了に失敗しました";
+      setError(message);
+    } finally {
+      setAction(null);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-sky-50 via-white to-emerald-50 text-zinc-900">
+    <div className="min-h-screen bg-gradient-to-br from-black via-zinc-950 to-[#0a0f1a] text-zinc-50">
       <main className="mx-auto flex max-w-5xl flex-col gap-10 px-6 py-16">
-        <header className="flex items-center justify-between">
+        <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-sm font-semibold text-emerald-700">
-              Learning Digital Twin / MVP scaffold
+            <p className="text-sm font-semibold text-emerald-400">
+              Learning Digital Twin / Session MVP
             </p>
-            <h1 className="mt-2 text-3xl font-bold tracking-tight text-zinc-900">
-              行動ログから予兆を検知する学習支援アプリ
+            <h1 className="mt-2 text-3xl font-bold tracking-tight text-white">
+              勉強セッションを Supabase に記録する最小機能
             </h1>
-            <p className="mt-2 max-w-2xl text-base text-zinc-700">
-              Next.js + Supabase + Safari Extension + Python ML。まずはローカルで動かし、接続とデータの流れを確認します。
+            <p className="mt-2 max-w-2xl text-base text-zinc-200">
+              「Start」で開始、「End」で終了。二重開始は防止し、ページリロード後もDBから状態を復元します。
             </p>
           </div>
-          <div className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-emerald-800 shadow">
-            Step 1: Bootstrapped
+          <div className="rounded-full bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-300 shadow">
+            MVP: Logging ready
           </div>
         </header>
 
-        <section className="grid gap-6 md:grid-cols-2">
-          <article className="rounded-2xl border border-emerald-200/80 bg-white p-6 shadow-sm">
-            <h2 className="text-xl font-semibold text-zinc-900">Web App</h2>
-            <p className="mt-2 text-sm text-zinc-700">
-              Next.js(App Router) + Tailwind v4 + ESLint/Prettier。Supabase との通信は API Routes から開始できます。
-            </p>
-            <div className="mt-4 space-y-2 text-sm font-mono text-zinc-800">
-              <p className="rounded-lg bg-zinc-50 px-3 py-2">
-                npm install
-                <br />
-                npm run dev
+        <section className="rounded-2xl border border-emerald-500/30 bg-zinc-900 p-6 shadow-sm shadow-emerald-900/40">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className={`rounded-full border px-4 py-2 text-sm font-semibold ${statusClasses}`}>
+              今日の状態: {loading ? "読み込み中..." : statusLabel}
+            </div>
+            <div className="text-sm text-zinc-300">
+              <span className="font-semibold text-emerald-200">{summary?.sessionCount ?? 0}</span>{" "}
+              セッション / 合計{" "}
+              <span className="font-semibold text-emerald-200">{summary?.totalMinutes ?? 0}</span>{" "}
+              分 ({totalHours}h)
+            </div>
+          </div>
+
+          <div className="mt-6 grid gap-4 md:grid-cols-2">
+            <div className="rounded-xl border border-zinc-800 bg-black/40 p-4">
+              <p className="text-sm text-zinc-300">現在のセッション</p>
+              {summary?.activeSession ? (
+                <div className="mt-2 text-lg font-semibold text-emerald-200">
+                  勉強中 / 開始: {formatTime(summary.activeSession.start_time)}
+                  <span className="ml-3 text-sm text-emerald-100">
+                    ⏱ {formatElapsed(now - Date.parse(summary.activeSession.start_time))}
+                  </span>
+                </div>
+              ) : (
+                <div className="mt-2 text-lg font-semibold text-zinc-400">
+                  進行中なし
+                  {restAnchorMs ? (
+                    <span className="ml-3 text-sm text-zinc-300">
+                      休憩経過: {formatElapsed(now - restAnchorMs)}
+                    </span>
+                  ) : null}
+                </div>
+              )}
+              <p className="mt-1 text-xs text-zinc-500">
+                進行中は二重開始できません。End で確定すると duration_min が保存されます。
               </p>
-              <p className="rounded-lg bg-zinc-50 px-3 py-2">
-                cp .env.local.example .env.local
-              </p>
             </div>
-            <p className="mt-3 text-xs text-zinc-600">
-              src/components ・ src/lib ・ src/api を用意済み。@/ でエイリアス解決できます。
-            </p>
-          </article>
 
-          <article className="rounded-2xl border border-emerald-200/80 bg-white p-6 shadow-sm">
-            <h2 className="text-xl font-semibold text-zinc-900">Supabase 接続</h2>
-            <p className="mt-2 text-sm text-zinc-700">
-              .env.local に Supabase の URL と anon key を設定。環境変数が欠けているときはクライアント初期化で明示的にエラーにします。
-            </p>
-            <div className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-              GET /api/health で activity_logs テーブルに接続し、エラーなら設定のヒントを返します。
+            <div className="rounded-xl border border-zinc-800 bg-black/40 p-4">
+              <div className="flex items-center justify-between">
+                <label className="text-sm text-zinc-300" htmlFor="focus">
+                  Focus (1-5, 任意)
+                </label>
+                <span className="text-xs text-zinc-500">End 時に一緒に保存</span>
+              </div>
+              <select
+                id="focus"
+                value={focus}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFocus(val === "" ? "" : Number(val));
+                }}
+                className="mt-2 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-400 focus:outline-none"
+              >
+                <option value="">未入力</option>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
             </div>
-            <p className="mt-3 text-xs text-zinc-600">
-              DB 側では activity_logs(id, label, created_at) を想定。後続で行動ログ保存を拡張。
-            </p>
-          </article>
+          </div>
 
-          <article className="rounded-2xl border border-emerald-200/80 bg-white p-6 shadow-sm">
-            <h2 className="text-xl font-semibold text-zinc-900">Python ML</h2>
-            <p className="mt-2 text-sm text-zinc-700">
-              ml/ ディレクトリに venv とロジスティック回帰のダミー学習コードを配置。行動特徴量から予兆確率を算出する流れを確認できます。
-            </p>
-            <div className="mt-3 rounded-lg bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-800">
-              python3 -m venv ml/.venv
-              <br />
-              source ml/.venv/bin/activate
-              <br />
-              pip install -r ml/requirements.txt
-              <br />
-              python ml/main.py
+          {error && (
+            <div className="mt-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
+              {error}
             </div>
-          </article>
+          )}
 
-          <article className="rounded-2xl border border-emerald-200/80 bg-white p-6 shadow-sm">
-            <h2 className="text-xl font-semibold text-zinc-900">Safari 拡張</h2>
-            <p className="mt-2 text-sm text-zinc-700">
-              Manifest v3 の雛形を safari-extension/ に配置。youtube.com のみで video 要素を監視し、再生/停止イベントをログ出力します。
-            </p>
-            <div className="mt-3 rounded-lg bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-800">
-              open Xcode → File &gt; New &gt; Project → Safari Web Extension → 生成済みフォルダを指定
-            </div>
-            <p className="mt-3 text-xs text-zinc-600">
-              通信や視聴時間保存は未実装。ここから Supabase API に送信する処理を追加予定。
-            </p>
-          </article>
+          <div className="mt-6 flex flex-wrap gap-3">
+            <button
+              onClick={handleStart}
+              disabled={summary?.status === "studying" || action !== null}
+              className="rounded-full bg-emerald-500 px-5 py-2 text-sm font-semibold text-black shadow transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-emerald-800 disabled:text-emerald-200"
+            >
+              {action === "start" ? "Starting..." : "Start"}
+            </button>
+            <button
+              onClick={handleEnd}
+              disabled={summary?.status !== "studying" || action !== null}
+              className="rounded-full border border-zinc-700 px-5 py-2 text-sm font-semibold text-zinc-100 shadow transition hover:border-emerald-400 hover:text-emerald-200 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:text-zinc-500"
+            >
+              {action === "end" ? "Ending..." : "End"}
+            </button>
+            <button
+              onClick={fetchSummary}
+              className="rounded-full border border-zinc-800 px-4 py-2 text-xs font-semibold text-zinc-300 transition hover:border-emerald-400 hover:text-emerald-200"
+            >
+              再読み込み
+            </button>
+          </div>
         </section>
 
-        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
-          <h3 className="text-lg font-semibold text-zinc-900">進め方メモ</h3>
-          <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-700">
-            <li>API Routes 経由で Supabase へ書き込み → Safari Extension からも同じエンドポイントを利用。</li>
-            <li>Python の推論結果を API に渡し、フロントで早期アラートを表示する導線を追加予定。</li>
-            <li>UI は Tailwind コンポーネントを src/components に切り出し、状態管理は必要に応じて導入。</li>
-          </ul>
+        <section className="grid gap-6 md:grid-cols-2">
+          <article className="rounded-2xl border border-emerald-500/30 bg-zinc-900 p-6 shadow-sm shadow-emerald-900/40">
+            <h2 className="text-xl font-semibold text-white">接続とAPI</h2>
+            <p className="mt-2 text-sm text-zinc-200">
+              Supabase の URL / anon key を .env.local に設定。/api/study/* が DB に直接書き込みます。
+            </p>
+            <ul className="mt-3 space-y-2 text-sm text-zinc-300">
+              <li>POST /api/study/start: 進行中が無ければ開始</li>
+              <li>POST /api/study/end: 進行中を閉じて duration_min と focus を保存</li>
+              <li>GET /api/study/today: 今日の合計分・件数・進行中有無を返却</li>
+            </ul>
+          </article>
+
+          <article className="rounded-2xl border border-emerald-500/30 bg-zinc-900 p-6 shadow-sm shadow-emerald-900/40">
+            <h2 className="text-xl font-semibold text-white">テーブル定義</h2>
+            <p className="mt-2 text-sm text-zinc-200">
+              Supabase には study_sessions を作成。SQL は <code>db/supabase-study-sessions.sql</code>{" "}
+              に用意。
+            </p>
+            <div className="mt-3 rounded-lg bg-black/50 px-3 py-2 font-mono text-xs text-emerald-100">
+              id uuid PK, user_id text, start_time timestamptz, end_time timestamptz,
+              duration_min int, focus int(1-5), created_at timestamptz
+            </div>
+          </article>
         </section>
       </main>
     </div>
