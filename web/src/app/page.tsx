@@ -26,9 +26,22 @@ const formatTime = (iso?: string | null) => {
 const formatElapsed = (ms: number) => {
   if (ms < 0) ms = 0;
   const totalSeconds = Math.floor(ms / 1000);
-  const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
-  return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const mins = totalMinutes % 60;
+  const hours = Math.floor(totalMinutes / 60);
+  const days = Math.floor(hours / 24);
+  const hoursWithinDay = hours % 24;
+
+  const hhmmss = `${hoursWithinDay.toString().padStart(2, "0")}:${mins
+    .toString()
+    .padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+
+  if (days > 0) {
+    return `${days}日 ${hhmmss}`;
+  }
+
+  return hhmmss;
 };
 
 export default function Home() {

@@ -180,6 +180,9 @@ export const getTodaySummary = async (): Promise<TodaySummary> => {
   const startOfTomorrow = new Date(startOfToday);
   startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
 
+  // Keep the active session even if it started before today so the UI timer keeps ticking overnight
+  const activeSession = await getActiveSession();
+
   const { data, error } = await supabase
     .from(TABLE)
     .select("id, start_time, end_time, duration_min")
@@ -192,33 +195,36 @@ export const getTodaySummary = async (): Promise<TodaySummary> => {
     throw new Error(`今日のセッション取得に失敗しました: ${error.message}`);
   }
 
-  const active = data?.find((row) => row.end_time === null) ?? null;
-  const lastEnded =
-    data
-      ?.filter((row) => row.end_time !== null)
-      .sort((a, b) => Date.parse(a.end_time!) - Date.parse(b.end_time!))
-      .at(-1) ?? null;
-  const totalMinutes =
-    data?.reduce((acc, row) => {
-      if (row.end_time && row.duration_min !== null && row.duration_min !== undefined) {
+  const rows = data ?? [];
+  const activeFromToday = rows.find((row) => row.end_time === null) ?? null;
+  const active = activeFromToday ?? activeSession ?? null;
+  const rowsForTotals =
+    active && !rows.some((row) => row.id === active.id) ? [...rows, active] : rows;
+
+  const startOfTodayMs = startOfToday.getTime();
+  const totalMinutes = rowsForTotals.reduce((acc, row) => {
+    const startMs = Math.max(startOfTodayMs, Date.parse(row.start_time));
+    if (row.end_time) {
+      if (row.duration_min !== null && startMs === Date.parse(row.start_time)) {
         return acc + row.duration_min;
       }
-      if (row.end_time === null) {
-        const elapsed = Math.max(
-          0,
-          Math.round((Date.now() - Date.parse(row.start_time)) / 60000),
-        );
-        return acc + elapsed;
-      }
-      // fallback if duration missing
-      const diff = toMinutes(row.start_time, row.end_time);
-      return acc + (diff ?? 0);
-    }, 0) ?? 0;
+      const endMs = Math.max(startMs, Date.parse(row.end_time));
+      return acc + Math.max(0, Math.round((endMs - startMs) / 60000));
+    }
+    const elapsedMs = Date.now() - startMs;
+    return acc + Math.max(0, Math.round(elapsedMs / 60000));
+  }, 0);
+
+  const lastEnded =
+    rows
+      .filter((row) => row.end_time !== null)
+      .sort((a, b) => Date.parse(a.end_time!) - Date.parse(b.end_time!))
+      .at(-1) ?? null;
 
   return {
     status: active ? "studying" : "idle",
     totalMinutes,
-    sessionCount: data?.length ?? 0,
+    sessionCount: rowsForTotals.length,
     activeSession: active ? { id: active.id, start_time: active.start_time } : null,
     lastEndTime: lastEnded ? lastEnded.end_time : null,
   };
