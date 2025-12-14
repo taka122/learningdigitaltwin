@@ -17,6 +17,21 @@ type TodaySummary = {
 type TodayResponse = TodaySummary | ApiError;
 type EndSuccess = { ok: true; session: { end_time: string } };
 
+type DangerModel = {
+  feature_columns: [
+    "total_study_min",
+    "study_sessions",
+    "break_count",
+    "longest_break_min",
+  ];
+  coef: number[];
+  intercept: number;
+  mean: number[];
+  scale: number[];
+};
+
+type DangerInputs = Record<DangerModel["feature_columns"][number], number>;
+
 const formatTime = (iso?: string | null) => {
   if (!iso) return "-";
   const date = new Date(iso);
@@ -52,6 +67,13 @@ export default function Home() {
   const [focus, setFocus] = useState<number | "">("");
   const [now, setNow] = useState(() => Date.now());
   const [restStartMs, setRestStartMs] = useState<number | null>(null);
+  const [dangerModel, setDangerModel] = useState<DangerModel | null>(null);
+  const [dangerInputs, setDangerInputs] = useState<DangerInputs>({
+    total_study_min: 120,
+    study_sessions: 2,
+    break_count: 3,
+    longest_break_min: 60,
+  });
 
   const statusLabel = summary?.status === "studying" ? "勉強中" : "休憩中";
   const statusClasses =
@@ -87,6 +109,22 @@ export default function Home() {
     return () => clearInterval(tick);
   }, []);
 
+  useEffect(() => {
+    fetch("/danger_model.json")
+      .then((res) => res.json())
+      .then((data: DangerModel) => setDangerModel(data))
+      .catch((err) => console.error("危険度モデルの取得に失敗:", err));
+  }, []);
+
+  useEffect(() => {
+    if (!summary) return;
+    setDangerInputs((prev) => ({
+      ...prev,
+      total_study_min: summary.totalMinutes,
+      study_sessions: summary.sessionCount,
+    }));
+  }, [summary]);
+
   const totalHours = useMemo(() => {
     if (!summary) return "0:00";
     const hrs = Math.floor(summary.totalMinutes / 60);
@@ -99,6 +137,37 @@ export default function Home() {
     if (summary?.activeSession) return null;
     return summary?.lastEndTime ? Date.parse(summary.lastEndTime) : null;
   }, [restStartMs, summary]);
+
+  const dangerPrediction = useMemo(() => {
+    if (!dangerModel) return null;
+    const { feature_columns, mean, scale, coef, intercept } = dangerModel;
+    const values = feature_columns.map((key) => dangerInputs[key] ?? 0);
+
+    const standardized = values.map((v, i) => {
+      const s = scale[i] || 1;
+      return (v - mean[i]) / s;
+    });
+
+    const logit =
+      intercept +
+      standardized.reduce((acc, v, i) => {
+        return acc + v * (coef[i] ?? 0);
+      }, 0);
+    const prob = 1 / (1 + Math.exp(-logit));
+
+    const contributions = feature_columns.map((name, i) => ({
+      name,
+      value: values[i],
+      logitContrib: standardized[i] * (coef[i] ?? 0),
+    }));
+
+    const topContribs = contributions
+      .slice()
+      .sort((a, b) => Math.abs(b.logitContrib) - Math.abs(a.logitContrib))
+      .slice(0, 3);
+
+    return { prob, logit, topContribs };
+  }, [dangerInputs, dangerModel]);
 
   const handleStart = async () => {
     setAction("start");
@@ -251,6 +320,90 @@ export default function Home() {
               再読み込み
             </button>
           </div>
+        </section>
+
+        <section className="rounded-2xl border border-emerald-500/30 bg-zinc-900 p-6 shadow-sm shadow-emerald-900/40">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-semibold text-white">今日の終わり予兆 (β)</h2>
+              <p className="text-sm text-zinc-300">
+                Python で学習したロジスティック回帰の重みを読み込み、入力値から danger
+                probability を即時計算します。
+              </p>
+            </div>
+            <div className="text-sm font-semibold text-emerald-200">
+              {dangerPrediction ? `危険度: ${(dangerPrediction.prob * 100).toFixed(1)}%` : "読込中..."}
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-4">
+            {(
+              [
+                { key: "total_study_min", label: "総学習分" },
+                { key: "study_sessions", label: "セッション数" },
+                { key: "break_count", label: "休憩回数" },
+                { key: "longest_break_min", label: "最長休憩(分)" },
+              ] as const
+            ).map(({ key, label }) => (
+              <label key={key} className="flex flex-col gap-1 text-sm text-zinc-300">
+                <span>{label}</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={dangerInputs[key]}
+                  onChange={(e) =>
+                    setDangerInputs((prev) => ({
+                      ...prev,
+                      [key]: Number(e.target.value),
+                    }))
+                  }
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-400 focus:outline-none"
+                />
+              </label>
+            ))}
+          </div>
+
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <div className="rounded-xl border border-zinc-800 bg-black/40 p-4">
+              <p className="text-sm text-zinc-400">算出結果</p>
+              {dangerPrediction ? (
+                <div className="mt-2 space-y-2">
+                  <div className="text-2xl font-semibold text-white">
+                    {(dangerPrediction.prob * 100).toFixed(1)}%
+                  </div>
+                  <p className="text-xs text-zinc-500">
+                    ロジット: {dangerPrediction.logit.toFixed(3)} / モデル:
+                    danger_model.json
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-2 text-sm text-zinc-400">モデル読み込み中...</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-black/40 p-4">
+              <p className="text-sm text-zinc-400">寄与が大きい特徴</p>
+              {dangerPrediction ? (
+                <ul className="mt-2 space-y-1 text-sm text-zinc-200">
+                  {dangerPrediction.topContribs.map((c) => (
+                    <li key={c.name} className="flex items-center justify-between">
+                      <span className="font-semibold">{c.name}</span>
+                      <span className="text-zinc-300">
+                        {c.value} / logit {c.logitContrib >= 0 ? "+" : ""}
+                        {c.logitContrib.toFixed(3)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-sm text-zinc-400">モデル読み込み中...</p>
+              )}
+            </div>
+          </div>
+
+          <p className="mt-3 text-xs text-emerald-200">
+            休憩回数・最長休憩はまだ手入力です。DBに break_sessions を溜めるなら今日分を集計して自動入力できます。
+          </p>
         </section>
 
         <section className="grid gap-6 md:grid-cols-2">

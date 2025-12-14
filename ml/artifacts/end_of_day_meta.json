@@ -1,0 +1,11 @@
+{
+  "feature_columns": [
+    "total_study_min",
+    "study_sessions",
+    "break_count",
+    "longest_break_min"
+  ],
+  "label_name": "end_of_day_fail",
+  "label_rule": "1 if study_sessions <= 0 OR total_study_min < 120",
+  "min_study_minutes": 120
+}

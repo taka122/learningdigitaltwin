@@ -68,7 +68,7 @@ create or replace view public.daily_activity_totals as
 with study as (
   select
     user_id,
-    date(start_time) as day,
+    date(start_time at time zone 'Asia/Tokyo') as day_jst,
     sum(
       coalesce(
         duration_min,
@@ -85,7 +85,7 @@ with study as (
 breaks as (
   select
     user_id,
-    date(start_time) as day,
+    date(start_time at time zone 'Asia/Tokyo') as day_jst,
     sum(
       coalesce(
         duration_min,
@@ -101,11 +101,11 @@ breaks as (
 )
 select
   coalesce(s.user_id, b.user_id) as user_id,
-  coalesce(s.day, b.day) as day,
+  coalesce(s.day_jst, b.day_jst) as day, -- JSTベースの日付
   coalesce(s.study_minutes, 0) as study_minutes,
   coalesce(b.break_minutes, 0) as break_minutes,
   coalesce(s.study_sessions, 0) as study_sessions,
   coalesce(b.break_sessions, 0) as break_sessions
 from study s
 full outer join breaks b
-  on s.user_id = b.user_id and s.day = b.day;
+  on s.user_id = b.user_id and s.day_jst = b.day_jst;
