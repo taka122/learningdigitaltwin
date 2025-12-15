@@ -1,11 +1,13 @@
 import { fetchRecentActivity } from "@/api/activityLogs";
+import { createSupabaseServerClient } from "@/lib/supabaseServer";
 
 export const dynamic = "force-dynamic";
 
 // Simple health endpoint that also exercises the Supabase client.
 export const GET = async () => {
   try {
-    const sample = await fetchRecentActivity(1);
+    const supabase = createSupabaseServerClient();
+    const sample = await fetchRecentActivity(supabase, 1);
 
     return Response.json({
       ok: true,

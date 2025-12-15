@@ -1,7 +1,7 @@
-import { getSupabaseClient } from "@/lib/supabaseClient";
+import { syncStudySessionToCalendar } from "@/lib/googleCalendar";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 const TABLE = "study_sessions";
-const USER_ID = process.env.STUDY_APP_USER_ID ?? "demo-user";
 const BREAK_TABLE = "break_sessions";
 
 export type StudySessionRow = {
@@ -31,12 +31,14 @@ const toMinutes = (startIso: string, endIso: string | null): number | null => {
   return Math.max(0, Math.round((endMs - startMs) / 60000));
 };
 
-const getActiveBreak = async (): Promise<BreakRow | null> => {
-  const supabase = getSupabaseClient();
+const getActiveBreak = async (
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<BreakRow | null> => {
   const { data, error } = await supabase
     .from(BREAK_TABLE)
     .select("*")
-    .eq("user_id", USER_ID)
+    .eq("user_id", userId)
     .is("end_time", null)
     .order("start_time", { ascending: false })
     .limit(1)
@@ -48,8 +50,11 @@ const getActiveBreak = async (): Promise<BreakRow | null> => {
   return data ?? null;
 };
 
-const endBreakIfAny = async (): Promise<BreakRow | null> => {
-  const activeBreak = await getActiveBreak();
+const endBreakIfAny = async (
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<BreakRow | null> => {
+  const activeBreak = await getActiveBreak(supabase, userId);
   if (!activeBreak) return null;
 
   const endTime = new Date().toISOString();
@@ -58,7 +63,6 @@ const endBreakIfAny = async (): Promise<BreakRow | null> => {
     toMinutes(activeBreak.start_time, endTime) ??
     Math.max(0, Math.round((Date.now() - Date.parse(activeBreak.start_time)) / 60000));
 
-  const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from(BREAK_TABLE)
     .update({ end_time: endTime, duration_min: duration })
@@ -72,11 +76,14 @@ const endBreakIfAny = async (): Promise<BreakRow | null> => {
   return data;
 };
 
-const startBreak = async (startIso: string): Promise<BreakRow> => {
-  const supabase = getSupabaseClient();
+const startBreak = async (
+  supabase: SupabaseClient,
+  userId: string,
+  startIso: string,
+): Promise<BreakRow> => {
   const { data, error } = await supabase
     .from(BREAK_TABLE)
-    .insert({ user_id: USER_ID, start_time: startIso })
+    .insert({ user_id: userId, start_time: startIso })
     .select()
     .maybeSingle();
 
@@ -86,12 +93,14 @@ const startBreak = async (startIso: string): Promise<BreakRow> => {
   return data;
 };
 
-export const getActiveSession = async (): Promise<StudySessionRow | null> => {
-  const supabase = getSupabaseClient();
+export const getActiveSession = async (
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<StudySessionRow | null> => {
   const { data, error } = await supabase
     .from(TABLE)
     .select("*")
-    .eq("user_id", USER_ID)
+    .eq("user_id", userId)
     .is("end_time", null)
     .order("start_time", { ascending: false })
     .limit(1)
@@ -103,22 +112,24 @@ export const getActiveSession = async (): Promise<StudySessionRow | null> => {
   return data ?? null;
 };
 
-export const startSession = async (): Promise<StudySessionRow> => {
+export const startSession = async (
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<StudySessionRow> => {
   // 勉強開始時に、進行中の休憩があればクローズする
-  await endBreakIfAny().catch((err) => {
+  await endBreakIfAny(supabase, userId).catch((err) => {
     // 休憩終了に失敗しても学習開始自体は続行
     console.warn(err);
   });
 
-  const existing = await getActiveSession();
+  const existing = await getActiveSession(supabase, userId);
   if (existing) {
     throw new Error("既に進行中のセッションがあります");
   }
 
-  const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from(TABLE)
-    .insert({ user_id: USER_ID, start_time: new Date().toISOString() })
+    .insert({ user_id: userId, start_time: new Date().toISOString() })
     .select()
     .maybeSingle();
 
@@ -128,8 +139,12 @@ export const startSession = async (): Promise<StudySessionRow> => {
   return data;
 };
 
-export const endSession = async (focus?: number | null): Promise<StudySessionRow> => {
-  const active = await getActiveSession();
+export const endSession = async (
+  supabase: SupabaseClient,
+  userId: string,
+  focus?: number | null,
+): Promise<StudySessionRow> => {
+  const active = await getActiveSession(supabase, userId);
   if (!active) {
     throw new Error("進行中のセッションがありません");
   }
@@ -140,7 +155,6 @@ export const endSession = async (focus?: number | null): Promise<StudySessionRow
     toMinutes(active.start_time, endTime) ??
     Math.max(0, Math.round((Date.now() - Date.parse(active.start_time)) / 60000));
 
-  const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from(TABLE)
     .update({
@@ -156,8 +170,12 @@ export const endSession = async (focus?: number | null): Promise<StudySessionRow
     throw new Error(`セッション終了に失敗しました: ${error?.message ?? "unknown"}`);
   }
 
+  await syncStudySessionToCalendar(data).catch((err) => {
+    console.error("[calendar] Google Calendar sync failed", err);
+  });
+
   // 勉強終了時に休憩を開始（次のStartでクローズ）
-  await startBreak(endTime).catch((err) => {
+  await startBreak(supabase, userId, endTime).catch((err) => {
     console.warn(err);
   });
 
@@ -172,9 +190,10 @@ export type TodaySummary = {
   lastEndTime: string | null;
 };
 
-export const getTodaySummary = async (): Promise<TodaySummary> => {
-  const supabase = getSupabaseClient();
-
+export const getTodaySummary = async (
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<TodaySummary> => {
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
   const startOfTomorrow = new Date(startOfToday);
@@ -183,7 +202,7 @@ export const getTodaySummary = async (): Promise<TodaySummary> => {
   const { data, error } = await supabase
     .from(TABLE)
     .select("id, start_time, end_time, duration_min")
-    .eq("user_id", USER_ID)
+    .eq("user_id", userId)
     .gte("start_time", startOfToday.toISOString())
     .lt("start_time", startOfTomorrow.toISOString())
     .order("start_time", { ascending: true });

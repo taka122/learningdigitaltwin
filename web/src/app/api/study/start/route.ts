@@ -1,10 +1,19 @@
 import { startSession } from "@/api/studySessions";
+import { createSupabaseServerClient } from "@/lib/supabaseServer";
 
 export const dynamic = "force-dynamic";
 
 export const POST = async () => {
   try {
-    const session = await startSession();
+    const supabase = createSupabaseServerClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      return Response.json({ ok: false, error: "ログインが必要です" }, { status: 401 });
+    }
+
+    const session = await startSession(supabase, user.id);
     return Response.json({ ok: true, session });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to start session";

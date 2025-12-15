@@ -1,4 +1,4 @@
-import { getSupabaseClient } from "@/lib/supabaseClient";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type ActivityLogRow = {
   id: string;
@@ -8,8 +8,10 @@ export type ActivityLogRow = {
 
 // Minimal DB call sample: fetch latest rows from the activity_logs table.
 // This table is expected to hold learning behaviour logs in the real app.
-export const fetchRecentActivity = async (limit = 5): Promise<ActivityLogRow[]> => {
-  const supabase = getSupabaseClient();
+export const fetchRecentActivity = async (
+  supabase: SupabaseClient,
+  limit = 5,
+): Promise<ActivityLogRow[]> => {
 
   const { data, error } = await supabase
     .from("activity_logs")

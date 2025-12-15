@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { getSupabaseBrowserClient } from "@/lib/supabaseBrowser";
 
 type ApiError = { ok: false; error: string };
 type TodaySummary = {
@@ -16,6 +18,15 @@ type TodaySummary = {
 
 type TodayResponse = TodaySummary | ApiError;
 type EndSuccess = { ok: true; session: { end_time: string } };
+type AuthUser = { id: string; email?: string | null };
+type CalendarEvent = {
+  id: string;
+  summary: string;
+  start: string;
+  end: string;
+  isAllDay: boolean;
+  location?: string;
+};
 
 const formatTime = (iso?: string | null) => {
   if (!iso) return "-";
@@ -39,17 +50,41 @@ export default function Home() {
   const [focus, setFocus] = useState<number | "">("");
   const [now, setNow] = useState(() => Date.now());
   const [restStartMs, setRestStartMs] = useState<number | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState("");
+  const [magicLinkSent, setMagicLinkSent] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
+  const [calendarLoading, setCalendarLoading] = useState(true);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
 
-  const statusLabel = summary?.status === "studying" ? "勉強中" : "休憩中";
+  const statusLabel = !user
+    ? "未ログイン"
+    : summary?.status === "studying"
+      ? "勉強中"
+      : "休憩中";
   const statusClasses =
-    summary?.status === "studying"
+    summary?.status === "studying" && user
       ? "bg-emerald-500/15 text-emerald-200 border-emerald-400/40"
       : "bg-zinc-800 text-zinc-200 border-zinc-700";
 
-  const fetchSummary = async () => {
+  const fetchSummary = useCallback(async () => {
+    if (!user) {
+      setSummary(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch("/api/study/today", { cache: "no-store" });
+      if (res.status === 401) {
+        setUser(null);
+        setSummary(null);
+        setError("ログインしてください");
+        return;
+      }
       const json: TodayResponse = await res.json();
       if (!json.ok) throw new Error(json.error);
       setSummary(json.summary);
@@ -60,19 +95,57 @@ export default function Home() {
     } finally {
       setLoading(false);
     }
+  }, [user]);
+
+  const fetchAuthUser = async () => {
+    setAuthLoading(true);
+    try {
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
+      const json: { ok: boolean; user?: AuthUser; error?: string } = await res.json();
+      if (!json.ok || !json.user) {
+        setUser(null);
+        setAuthError(json.error ?? null);
+        setLoading(false);
+        return;
+      }
+      setUser(json.user);
+      setAuthError(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "認証状態の取得に失敗しました";
+      setAuthError(message);
+      setUser(null);
+      setLoading(false);
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   useEffect(() => {
+    fetchAuthUser();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
     fetchSummary();
     const interval = setInterval(fetchSummary, 30_000);
     return () => clearInterval(interval);
-  }, []);
+  }, [user, fetchSummary]);
 
   useEffect(() => {
     // 1秒ごとに現在時刻を更新し、経過タイマーに動きをつける
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
   }, []);
+
+  useEffect(() => {
+    fetchCalendarEvents();
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      setMagicLinkSent(false);
+    }
+  }, [user]);
 
   const totalHours = useMemo(() => {
     if (!summary) return "0:00";
@@ -87,11 +160,112 @@ export default function Home() {
     return summary?.lastEndTime ? Date.parse(summary.lastEndTime) : null;
   }, [restStartMs, summary]);
 
+  const formatDateRange = (startIso: string, endIso: string, isAllDay: boolean) => {
+    const start = new Date(startIso);
+    const end = new Date(endIso);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return "-";
+
+    if (isAllDay) {
+      const startLabel = start.toLocaleDateString("ja-JP", {
+        month: "short",
+        day: "numeric",
+        weekday: "short",
+      });
+      const endLabel = end.toLocaleDateString("ja-JP", {
+        month: "short",
+        day: "numeric",
+        weekday: "short",
+      });
+      if (startLabel === endLabel) return `${startLabel} (終日)`;
+      return `${startLabel} - ${endLabel} (終日)`;
+    }
+
+    const dateLabel = start.toLocaleDateString("ja-JP", {
+      month: "short",
+      day: "numeric",
+      weekday: "short",
+    });
+    const startTime = start.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+    const endTime = end.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+    return `${dateLabel} ${startTime} - ${endTime}`;
+  };
+
+  const fetchCalendarEvents = async () => {
+    setCalendarLoading(true);
+    try {
+      const res = await fetch("/api/calendar/events", { cache: "no-store" });
+      const json: { ok: boolean; events?: CalendarEvent[]; error?: string } = await res.json();
+      if (!json.ok || !json.events) {
+        throw new Error(json.error ?? "カレンダー取得に失敗しました");
+      }
+      setCalendarEvents(json.events);
+      setCalendarError(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "カレンダー取得に失敗しました";
+      setCalendarError(message);
+      setCalendarEvents([]);
+    } finally {
+      setCalendarLoading(false);
+    }
+  };
+
+  const handleSendMagicLink = async () => {
+    setAuthError(null);
+    setMagicLinkSent(false);
+    const email = authEmail.trim();
+    if (!email) {
+      setAuthError("メールアドレスを入力してください");
+      return;
+    }
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const emailRedirectTo =
+        typeof window !== "undefined" ? `${window.location.origin}/auth/callback` : undefined;
+      const { error: signInError } = await supabase.auth.signInWithOtp({
+        email,
+        options: { emailRedirectTo },
+      });
+      if (signInError) throw signInError;
+      setMagicLinkSent(true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "ログインリンクの送信に失敗しました";
+      setAuthError(message);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    setAuthError(null);
+    try {
+      const res = await fetch("/api/auth/signout", { method: "POST" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error ?? "サインアウトに失敗しました");
+      }
+      setUser(null);
+      setSummary(null);
+      setLoading(false);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "サインアウトに失敗しました";
+      setAuthError(message);
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
   const handleStart = async () => {
+    if (!user) {
+      setError("ログインしてください");
+      return;
+    }
     setAction("start");
     setError(null);
     try {
       const res = await fetch("/api/study/start", { method: "POST" });
+      if (res.status === 401) {
+        setUser(null);
+        throw new Error("ログインしてください");
+      }
       const json: ApiError | { ok: true } = await res.json();
       if (!json.ok) throw new Error((json as ApiError).error);
       await fetchSummary();
@@ -104,6 +278,10 @@ export default function Home() {
   };
 
   const handleEnd = async () => {
+    if (!user) {
+      setError("ログインしてください");
+      return;
+    }
     setAction("end");
     setError(null);
     try {
@@ -112,6 +290,10 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ focus: focus === "" ? null : focus }),
       });
+      if (res.status === 401) {
+        setUser(null);
+        throw new Error("ログインしてください");
+      }
       const json: ApiError | EndSuccess = await res.json();
       if (!json.ok) throw new Error((json as ApiError).error);
       if ("session" in json && json.session?.end_time) {
@@ -145,6 +327,70 @@ export default function Home() {
             MVP: Logging ready
           </div>
         </header>
+
+        <section className="rounded-2xl border border-blue-500/30 bg-zinc-900 p-6 shadow-sm shadow-blue-900/40">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-semibold text-white">サインイン</h2>
+              <p className="mt-1 text-sm text-zinc-200">
+                メールアドレスにログインリンクを送ります。クリック後、この画面に戻ると認証されます。
+              </p>
+            </div>
+            {user ? (
+              <button
+                onClick={handleSignOut}
+                disabled={signingOut}
+                className="rounded-full border border-blue-400/60 px-4 py-2 text-xs font-semibold text-blue-50 transition hover:border-blue-200 hover:text-white disabled:cursor-not-allowed disabled:border-zinc-700 disabled:text-zinc-400"
+              >
+                {signingOut ? "Signing out..." : "Sign out"}
+              </button>
+            ) : (
+              <span className="rounded-full border border-zinc-800 px-3 py-1 text-xs font-semibold text-zinc-200">
+                {authLoading ? "Checking..." : "未ログイン"}
+              </span>
+            )}
+          </div>
+
+          {user ? (
+            <div className="mt-4 rounded-xl border border-blue-500/20 bg-black/30 p-4">
+              <p className="text-sm text-zinc-200">ログイン中: {user.email ?? "メール未設定"}</p>
+              <p className="mt-1 text-xs text-zinc-400">サインアウトするまではこのブラウザで認証状態を保持します。</p>
+            </div>
+          ) : (
+            <div className="mt-4 space-y-3">
+              <div className="grid gap-3 md:grid-cols-[2fr,auto] md:items-center">
+                <input
+                  type="email"
+                  placeholder="you@example.com"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  className="rounded-lg border border-zinc-700 bg-black/40 px-3 py-2 text-sm text-white focus:border-blue-400 focus:outline-none"
+                />
+                <button
+                  onClick={handleSendMagicLink}
+                  className="rounded-lg bg-blue-500 px-4 py-2 text-sm font-semibold text-white shadow transition hover:bg-blue-400 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
+                  disabled={authLoading}
+                >
+                  ログインリンクを送る
+                </button>
+              </div>
+              <p className="text-xs text-zinc-400">
+                メールに届くリンクを押すと /auth/callback に遷移し、認証が完了します。
+              </p>
+              {magicLinkSent ? (
+                <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100">
+                  ログインリンクを送信しました。メールを確認してください。
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {authError ? (
+            <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-100">
+              {authError}
+            </div>
+          ) : null}
+        </section>
 
         <section className="rounded-2xl border border-emerald-500/30 bg-zinc-900 p-6 shadow-sm shadow-emerald-900/40">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -219,21 +465,22 @@ export default function Home() {
           <div className="mt-6 flex flex-wrap gap-3">
             <button
               onClick={handleStart}
-              disabled={summary?.status === "studying" || action !== null}
+              disabled={!user || loading || summary?.status === "studying" || action !== null}
               className="rounded-full bg-emerald-500 px-5 py-2 text-sm font-semibold text-black shadow transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-emerald-800 disabled:text-emerald-200"
             >
               {action === "start" ? "Starting..." : "Start"}
             </button>
             <button
               onClick={handleEnd}
-              disabled={summary?.status !== "studying" || action !== null}
+              disabled={!user || loading || summary?.status !== "studying" || action !== null}
               className="rounded-full border border-zinc-700 px-5 py-2 text-sm font-semibold text-zinc-100 shadow transition hover:border-emerald-400 hover:text-emerald-200 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:text-zinc-500"
             >
               {action === "end" ? "Ending..." : "End"}
             </button>
             <button
               onClick={fetchSummary}
-              className="rounded-full border border-zinc-800 px-4 py-2 text-xs font-semibold text-zinc-300 transition hover:border-emerald-400 hover:text-emerald-200"
+              disabled={!user}
+              className="rounded-full border border-zinc-800 px-4 py-2 text-xs font-semibold text-zinc-300 transition hover:border-emerald-400 hover:text-emerald-200 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:text-zinc-600"
             >
               再読み込み
             </button>
@@ -264,6 +511,59 @@ export default function Home() {
               duration_min int, focus int(1-5), created_at timestamptz
             </div>
           </article>
+        </section>
+
+        <section className="rounded-2xl border border-sky-500/30 bg-zinc-900 p-6 shadow-sm shadow-sky-900/40">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-semibold text-white">Google カレンダー (今後7日間)</h2>
+              <p className="mt-1 text-sm text-zinc-200">サービスアカウントで共有したカレンダーを表示します。</p>
+            </div>
+            <button
+              onClick={fetchCalendarEvents}
+              className="rounded-full border border-sky-500/60 px-4 py-2 text-xs font-semibold text-sky-100 transition hover:border-sky-300 hover:text-sky-50"
+            >
+              カレンダー再読み込み
+            </button>
+          </div>
+
+          {calendarError && (
+            <div className="mt-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
+              {calendarError}
+            </div>
+          )}
+
+          {calendarLoading ? (
+            <p className="mt-4 text-sm text-zinc-300">読み込み中...</p>
+          ) : calendarEvents.length === 0 ? (
+            <p className="mt-4 text-sm text-zinc-300">今後7日間の予定はありません。</p>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {calendarEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-xl border border-zinc-800 bg-black/40 p-4 transition hover:border-sky-400/60"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-base font-semibold text-white">{ev.summary}</p>
+                      <p className="mt-1 text-sm text-zinc-300">
+                        {formatDateRange(ev.start, ev.end, ev.isAllDay)}
+                      </p>
+                      {ev.location ? (
+                        <p className="mt-1 text-xs text-zinc-400">📍 {ev.location}</p>
+                      ) : null}
+                    </div>
+                    {ev.isAllDay ? (
+                      <span className="rounded-full bg-sky-500/10 px-3 py-1 text-xs font-semibold text-sky-200">
+                        終日
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </main>
     </div>
